@@ -1,2 +1,0 @@
-# terminal
-A JavaScript Terminal
