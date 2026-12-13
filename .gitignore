@@ -1,0 +1,22 @@
+# Rust / Cargo build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# Environment & local editor files
+.env
+.env.*
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS generated files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Harness runtime caches & generated graph artifacts
+.buddhi/rtk/
+.buddhi/graphs/
+.buddhi/docs-plan.json

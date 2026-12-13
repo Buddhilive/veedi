@@ -4,15 +4,15 @@
 
 ## Overview
 - **Project**: veedi
-- **Type**: [e.g., CLI / Web Service / Library]
-- **Primary Language/Runtime**: [e.g., Python >= 3.10 / TypeScript / Rust]
+- **Type**: Windows Desktop File Explorer
+- **Primary Language/Runtime**: Rust (1.97+, edition 2024) with CPUI (`cpui` 0.3.0)
 
 ## Commands
-- **Install**: [e.g., `uv sync` / `npm install`]
-- **Build**: [e.g., `uv build` / `npm run build`]
-- **Test**: [e.g., `uv run pytest` / `npm test`]
-- **Lint & Format**: [e.g., `uv run ruff check .` / `npm run lint`]
-- **Typecheck**: [e.g., `uv run mypy src/` / `npx tsc --noEmit`]
+- **Install / Fetch**: `cargo fetch`
+- **Build**: `cargo build`
+- **Test**: `cargo test`
+- **Lint & Format**: `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check`
+- **Typecheck**: `cargo check --all-targets`
 
 - **Knowledge Base & Code Graph**: Consult `.buddhi/docs/` (OKF concept documentation) and use Buddhi MCP tools (`buddhi_search`, `buddhi_read`) before grepping raw source files.
 - **Spec-Driven Development (SDD)**: Features follow the SDD lifecycle:

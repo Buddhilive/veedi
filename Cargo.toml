@@ -1,0 +1,25 @@
+[package]
+name = "veedi"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["Buddhi Kavindra Ranasinghe"]
+description = "Lightweight Windows File Explorer built with Rust and CPUI"
+
+[dependencies]
+cpui = "0.3.0"
+crossbeam-channel = "0.5"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+trash = "5"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+cpui-test = "0.3.0"
+tempfile = "3"
