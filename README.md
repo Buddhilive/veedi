@@ -53,6 +53,34 @@ cargo fmt --check
 - `src/prefs/`: Local TOML preferences in `%APPDATA%\veedi\preferences.toml`.
 - Project standards: [DESIGN.md](DESIGN.md), [A11Y-DECISIONS.md](A11Y-DECISIONS.md), [REPORT.md](REPORT.md), and [AGENTS.md](AGENTS.md).
 
+## Distribution (Winget)
+
+Release builds are automated by [.github/workflows/release.yml](.github/workflows/release.yml) when a `v*` tag is pushed on the `main` branch.
+
+### One-Time Setup
+
+1. Create a GitHub Personal Access Token with `public_repo` scope and add it as the repository secret `WINGET_GITHUB_TOKEN`.
+2. For the first release, submit the initial manifests in [packaging/winget/](packaging/winget/) to `microsoft/winget-pkgs` (using `wingetcreate submit` or a manual PR after replacing `InstallerSha256` from `SHA256SUMS.txt`).
+
+### Cutting a Release
+
+```powershell
+git checkout main
+git pull origin main
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The workflow verifies the tag is on `main`, runs `cargo fmt --check`, `cargo clippy`, and `cargo test`, packages `veedi-v<version>-x86_64-pc-windows-msvc.zip` with `SHA256SUMS.txt`, creates the GitHub Release, and opens a `winget-pkgs` PR when `WINGET_GITHUB_TOKEN` is configured.
+
+### Installing via Winget
+
+Once published in `microsoft/winget-pkgs`:
+
+```powershell
+winget install Buddhilive.veedi
+```
+
 ## License
 
 Licensed under the [MIT License](LICENSE) — Copyright (c) 2026 Buddhi Kavindra Ranasinghe.

@@ -1,0 +1,97 @@
+name: Release & Winget
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Build Windows Release
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify tag is on main branch
+        shell: pwsh
+        run: |
+          git fetch origin main --depth=50
+          git merge-base --is-ancestor ${{ github.sha }} origin/main
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "Release tags (v*) must be created on the main branch."
+            exit 1
+          }
+
+      - name: Extract version metadata
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $version = $tag.TrimStart("v")
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+          echo "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Format, Lint, and Test
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Package portable ZIP and checksum
+        shell: pwsh
+        run: |
+          $version = "${{ steps.meta.outputs.version }}"
+          $stage = "dist/veedi"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/release/veedi.exe" "$stage/veedi.exe"
+          Copy-Item "LICENSE" "$stage/LICENSE"
+          Copy-Item "README.md" "$stage/README.md"
+
+          $zipName = "veedi-v$version-x86_64-pc-windows-msvc.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/$zipName" -Force
+
+          $hash = (Get-FileHash "dist/$zipName" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $zipName" | Out-File -FilePath "dist/SHA256SUMS.txt" -Encoding ascii
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/veedi-v${{ steps.meta.outputs.version }}-x86_64-pc-windows-msvc.zip
+            dist/SHA256SUMS.txt
+
+  winget-publish:
+    name: Submit Winget Manifest Update
+    needs: build-release
+    runs-on: ubuntu-latest
+    if: ${{ secrets.WINGET_GITHUB_TOKEN != '' }}
+    steps:
+      - name: Submit PR to microsoft/winget-pkgs
+        uses: vedantmgoyal9/winget-releaser@main
+        with:
+          identifier: Buddhilive.veedi
+          version: ${{ needs.build-release.outputs.version }}
+          installers-regex: '\.zip$'
+          token: ${{ secrets.WINGET_GITHUB_TOKEN }}

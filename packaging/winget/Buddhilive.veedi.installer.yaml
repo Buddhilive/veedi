@@ -1,0 +1,13 @@
+PackageIdentifier: Buddhilive.veedi
+PackageVersion: 0.1.0
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: veedi.exe
+    PortableCommandAlias: veedi
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/Buddhilive/veedi/releases/download/v0.1.0/veedi-v0.1.0-x86_64-pc-windows-msvc.zip
+    InstallerSha256: REPLACE_WITH_SHA256_FROM_RELEASE_SHA256SUMS_TXT
+ManifestType: installer
+ManifestVersion: 1.6.0

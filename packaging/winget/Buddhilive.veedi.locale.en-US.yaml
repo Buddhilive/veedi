@@ -1,0 +1,18 @@
+PackageIdentifier: Buddhilive.veedi
+PackageVersion: 0.1.0
+PackageLocale: en-US
+Publisher: Buddhi Kavindra Ranasinghe
+PublisherUrl: https://github.com/Buddhilive
+PackageName: veedi
+PackageUrl: https://github.com/Buddhilive/veedi
+License: MIT
+LicenseUrl: https://github.com/Buddhilive/veedi/blob/main/LICENSE
+ShortDescription: Lightweight Windows desktop file explorer built with Rust and CPUI.
+Tags:
+  - file-explorer
+  - file-manager
+  - windows
+  - rust
+  - cpui
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0
