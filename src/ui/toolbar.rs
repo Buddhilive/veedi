@@ -9,13 +9,16 @@ use crate::state::action::{Action, reduce};
 
 /// Renders the navigation bar, breadcrumbs/address bar (`Ctrl+L`), action buttons, filter (`Ctrl+F`), and theme selector.
 pub fn render_toolbar(app: &mut ExplorerApp, ui: &mut Ui<'_>) {
-    let can_back = !app.state.current_tab().back_stack.is_empty();
-    let can_forward = !app.state.current_tab().forward_stack.is_empty();
-    let can_up = app.state.current_tab().current_path.parent().is_some();
-    let current_path = app.state.current_tab().current_path.clone();
+    let Some(tab) = app.state.current_explorer_tab() else {
+        return;
+    };
+    let can_back = !tab.back_stack.is_empty();
+    let can_forward = !tab.forward_stack.is_empty();
+    let can_up = tab.current_path.parent().is_some();
+    let current_path = tab.current_path.clone();
     let show_hidden = app.state.show_hidden;
-    let filter_open = app.state.current_tab().filter_open;
-    let search_active = app.state.current_tab().search_active;
+    let filter_open = tab.filter_open;
+    let search_active = tab.search_active;
 
     let mut nav_target: Option<PathBuf> = None;
     let mut go_back = false;
@@ -23,6 +26,7 @@ pub fn render_toolbar(app: &mut ExplorerApp, ui: &mut Ui<'_>) {
     let mut go_up = false;
     let mut refresh = false;
     let mut create_folder = false;
+    let mut open_terminal_here = false;
     let mut toggle_hidden = false;
     let mut next_theme: Option<ThemeMode> = None;
     let mut trigger_search = false;
@@ -79,6 +83,15 @@ pub fn render_toolbar(app: &mut ExplorerApp, ui: &mut Ui<'_>) {
             if ui.button("New Folder").clicked() {
                 create_folder = true;
             }
+            if ui
+                .button("Terminal")
+                .ghost()
+                .aria_label("Open terminal in current folder")
+                .tooltip("Open Terminal Here (Ctrl+Shift+T)")
+                .clicked()
+            {
+                open_terminal_here = true;
+            }
             let hidden_label = if show_hidden {
                 "Hidden: On"
             } else {
@@ -104,7 +117,11 @@ pub fn render_toolbar(app: &mut ExplorerApp, ui: &mut Ui<'_>) {
 
         if filter_open {
             ui.row().w_fill().gap(6).children(|ui| {
-                let mut query = app.state.current_tab().filter_query.clone();
+                let mut query = app
+                    .state
+                    .current_explorer_tab()
+                    .map(|t| t.filter_query.clone())
+                    .unwrap_or_default();
                 let resp = ui
                     .text_input(&mut query)
                     .w_fill()
@@ -136,19 +153,19 @@ pub fn render_toolbar(app: &mut ExplorerApp, ui: &mut Ui<'_>) {
 
     if go_back {
         reduce(&mut app.state, Action::GoBack);
-        let tab_id = app.state.current_tab().id;
-        let path = app.state.current_tab().current_path.clone();
-        app.worker.request_enumerate(tab_id, path);
+        if let Some(tab) = app.state.current_explorer_tab() {
+            app.worker.request_enumerate(tab.id, tab.current_path.clone());
+        }
     } else if go_forward {
         reduce(&mut app.state, Action::GoForward);
-        let tab_id = app.state.current_tab().id;
-        let path = app.state.current_tab().current_path.clone();
-        app.worker.request_enumerate(tab_id, path);
+        if let Some(tab) = app.state.current_explorer_tab() {
+            app.worker.request_enumerate(tab.id, tab.current_path.clone());
+        }
     } else if go_up {
         reduce(&mut app.state, Action::GoUp);
-        let tab_id = app.state.current_tab().id;
-        let path = app.state.current_tab().current_path.clone();
-        app.worker.request_enumerate(tab_id, path);
+        if let Some(tab) = app.state.current_explorer_tab() {
+            app.worker.request_enumerate(tab.id, tab.current_path.clone());
+        }
     } else if refresh {
         app.refresh_current();
     }
@@ -163,6 +180,8 @@ pub fn render_toolbar(app: &mut ExplorerApp, ui: &mut Ui<'_>) {
             parent: current_path.clone(),
             name,
         });
+    } else if open_terminal_here {
+        app.open_terminal_tab(None, Some(current_path.clone()));
     }
 
     if toggle_hidden {
@@ -176,17 +195,24 @@ pub fn render_toolbar(app: &mut ExplorerApp, ui: &mut Ui<'_>) {
     }
 
     if trigger_search {
-        let tab_id = app.state.current_tab().id;
-        let query = app.state.current_tab().filter_query.clone();
-        if !query.trim().is_empty() {
-            app.state.current_tab_mut().search_active = true;
-            app.state.current_tab_mut().search_results = Some(Vec::new());
+        if let Some((tab_id, query)) = app
+            .state
+            .current_explorer_tab()
+            .map(|t| (t.id, t.filter_query.clone()))
+            && !query.trim().is_empty()
+        {
+            if let Some(tab) = app.state.current_explorer_tab_mut() {
+                tab.search_active = true;
+                tab.search_results = Some(Vec::new());
+            }
             app.worker
                 .request_search(tab_id, current_path, query, app.state.show_hidden);
         }
     } else if cancel_search {
         app.worker.cancel_search();
-        app.state.current_tab_mut().search_active = false;
+        if let Some(tab) = app.state.current_explorer_tab_mut() {
+            tab.search_active = false;
+        }
     }
 }
 

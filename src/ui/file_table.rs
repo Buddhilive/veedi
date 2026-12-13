@@ -12,9 +12,12 @@ use crate::state::{ClipboardMode, SortColumn, SortDirection};
 /// Renders the virtualized sortable `Table` for directory entries and context menu actions.
 pub fn render_file_table(app: &mut ExplorerApp, ui: &mut Ui<'_>) {
     let show_hidden = app.state.show_hidden;
-    let is_loading = app.state.current_tab().is_loading;
-    let error_msg = app.state.current_tab().error_message.clone();
-    let current_path = app.state.current_tab().current_path.clone();
+    let Some(tab) = app.state.current_explorer_tab() else {
+        return;
+    };
+    let is_loading = tab.is_loading;
+    let error_msg = tab.error_message.clone();
+    let current_path = tab.current_path.clone();
 
     if let Some(err) = error_msg {
         ui.column().w_fill().h_fill().p(24).gap(8).children(|ui| {
@@ -30,11 +33,9 @@ pub fn render_file_table(app: &mut ExplorerApp, ui: &mut Ui<'_>) {
 
     let visible: Vec<DirectoryEntry> = app
         .state
-        .current_tab()
-        .visible_entries(show_hidden)
-        .into_iter()
-        .cloned()
-        .collect();
+        .current_explorer_tab()
+        .map(|t| t.visible_entries(show_hidden).into_iter().cloned().collect())
+        .unwrap_or_default();
 
     if is_loading && visible.is_empty() {
         ui.column().w_fill().h_fill().p(24).gap(8).children(|ui| {
@@ -63,10 +64,12 @@ pub fn render_file_table(app: &mut ExplorerApp, ui: &mut Ui<'_>) {
             .resizable(),
     ];
 
-    let mut cpui_sort = Some(to_cpui_sort(
-        app.state.current_tab().sort.column,
-        app.state.current_tab().sort.direction,
-    ));
+    let (sort_col, sort_dir) = app
+        .state
+        .current_explorer_tab()
+        .map(|t| (t.sort.column, t.sort.direction))
+        .unwrap_or_default();
+    let mut cpui_sort = Some(to_cpui_sort(sort_col, sort_dir));
 
     let table_resp = ui
         .table(&columns, visible.len())
@@ -97,7 +100,9 @@ pub fn render_file_table(app: &mut ExplorerApp, ui: &mut Ui<'_>) {
             .iter()
             .filter_map(|&idx| visible.get(idx).map(|e| e.path.clone()))
             .collect();
-        app.state.current_tab_mut().selected_paths = selected_paths;
+        if let Some(tab) = app.state.current_explorer_tab_mut() {
+            tab.selected_paths = selected_paths;
+        }
     }
 
     if table_resp.sort_changed()
@@ -120,21 +125,25 @@ pub fn render_file_table(app: &mut ExplorerApp, ui: &mut Ui<'_>) {
     }
 
     let mut open_in_new_tab: Option<PathBuf> = None;
+    let mut open_terminal_at: Option<PathBuf> = None;
     let mut trigger_paste = false;
     let mut trigger_trash = false;
 
-    let has_selection = !app.state.current_tab().selected_paths.is_empty();
-    let single_dir = if app.state.current_tab().selected_paths.len() == 1 {
-        app.state
-            .current_tab()
-            .selected_paths
-            .iter()
-            .next()
-            .and_then(|p| visible.iter().find(|e| &e.path == p))
-            .filter(|e| matches!(e.kind, EntryKind::Directory))
-            .map(|e| e.path.clone())
+    let (has_selection, single_dir) = if let Some(tab) = app.state.current_explorer_tab() {
+        let has_sel = !tab.selected_paths.is_empty();
+        let single = if tab.selected_paths.len() == 1 {
+            tab.selected_paths
+                .iter()
+                .next()
+                .and_then(|p| visible.iter().find(|e| &e.path == p))
+                .filter(|e| matches!(e.kind, EntryKind::Directory))
+                .map(|e| e.path.clone())
+        } else {
+            None
+        };
+        (has_sel, single)
     } else {
-        None
+        (false, None)
     };
 
     let can_paste = app.state.clipboard.is_some();
@@ -152,6 +161,11 @@ pub fn render_file_table(app: &mut ExplorerApp, ui: &mut Ui<'_>) {
             {
                 open_in_new_tab = Some(dir_path.clone());
             }
+            if let Some(dir_path) = &single_dir
+                && ui.menu_item("Open Terminal Here").clicked()
+            {
+                open_terminal_at = Some(dir_path.clone());
+            }
             ui.menu_separator();
             if ui.menu_item("Copy").clicked() {
                 reduce(&mut app.state, Action::CopySelected);
@@ -163,9 +177,16 @@ pub fn render_file_table(app: &mut ExplorerApp, ui: &mut Ui<'_>) {
         if can_paste && ui.menu_item("Paste").clicked() {
             trigger_paste = true;
         }
+        if !has_selection && ui.menu_item("Open Terminal Here").clicked() {
+            open_terminal_at = Some(current_path.clone());
+        }
         if has_selection {
             ui.menu_separator();
-            if app.state.current_tab().selected_paths.len() == 1 && ui.menu_item("Rename").clicked()
+            if app
+                .state
+                .current_explorer_tab()
+                .is_some_and(|t| t.selected_paths.len() == 1)
+                && ui.menu_item("Rename").clicked()
             {
                 reduce(&mut app.state, Action::BeginRename);
             }
@@ -194,8 +215,11 @@ pub fn render_file_table(app: &mut ExplorerApp, ui: &mut Ui<'_>) {
 
     if let Some(dir_path) = open_in_new_tab {
         reduce(&mut app.state, Action::NewTab(Some(dir_path.clone())));
-        let tab_id = app.state.current_tab().id;
-        app.worker.request_enumerate(tab_id, dir_path);
+        if let Some(tab) = app.state.current_explorer_tab() {
+            app.worker.request_enumerate(tab.id, dir_path);
+        }
+    } else if let Some(dir_path) = open_terminal_at {
+        app.open_terminal_tab(None, Some(dir_path));
     }
 
     if trigger_paste {
@@ -210,7 +234,13 @@ pub fn dispatch_paste(app: &mut ExplorerApp) {
     let Some(clip) = app.state.clipboard.clone() else {
         return;
     };
-    let dest_dir = app.state.current_tab().current_path.clone();
+    let Some(dest_dir) = app
+        .state
+        .current_explorer_tab()
+        .map(|t| t.current_path.clone())
+    else {
+        return;
+    };
     let req = match clip.mode {
         ClipboardMode::Copy => FileOpRequest::Copy {
             sources: clip.paths,
@@ -232,11 +262,9 @@ pub fn dispatch_paste(app: &mut ExplorerApp) {
 pub fn dispatch_trash(app: &mut ExplorerApp) {
     let paths: Vec<PathBuf> = app
         .state
-        .current_tab()
-        .selected_paths
-        .iter()
-        .cloned()
-        .collect();
+        .current_explorer_tab()
+        .map(|t| t.selected_paths.iter().cloned().collect())
+        .unwrap_or_default();
     if !paths.is_empty() {
         app.worker
             .request_file_op(FileOpRequest::MoveToTrash { paths });

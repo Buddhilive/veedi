@@ -15,6 +15,10 @@ pub struct UserPreferences {
     pub sidebar_width: f32,
     pub window_width: f32,
     pub window_height: f32,
+    pub default_shell: Option<String>,
+    pub scrollback_lines: usize,
+    pub term_sidebar_open: bool,
+    pub term_sidebar_width: f32,
 }
 
 impl Default for UserPreferences {
@@ -26,6 +30,10 @@ impl Default for UserPreferences {
             sidebar_width: 240.0,
             window_width: 1120.0,
             window_height: 720.0,
+            default_shell: None,
+            scrollback_lines: 10_000,
+            term_sidebar_open: true,
+            term_sidebar_width: 240.0,
         }
     }
 }

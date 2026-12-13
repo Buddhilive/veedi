@@ -16,7 +16,11 @@ use crate::ops::{ConflictPolicy, FileOpOutcome, FileOpRequest};
 use crate::prefs::{UserPreferences, default_preferences_path, load_preferences, save_preferences};
 use crate::shell::ShellPort;
 use crate::state::action::{Action, reduce};
-use crate::state::{AppState, ThemeMode};
+use crate::state::{AppState, PaneId, SplitAxis, TabKind, ThemeMode};
+use crate::terminal::PtyEvent;
+use crate::terminal::manager::PtyManager;
+use crate::terminal::shells::{ShellProfile, default_shell, discover_shells};
+use crate::ui::terminal::canvas::TerminalSelection;
 
 /// Commands sent from the UI thread to the background worker thread.
 enum WorkerCommand {
@@ -328,6 +332,9 @@ fn execute_file_op(
 pub struct ExplorerApp {
     pub state: AppState,
     pub worker: WorkerPool,
+    pub pty: PtyManager,
+    pub available_shells: Vec<ShellProfile>,
+    pub terminal_selections: HashMap<PaneId, TerminalSelection>,
     pub shell: Arc<dyn ShellPort>,
     pub prefs_path: PathBuf,
     pub tree_selected: Option<PathBuf>,
@@ -359,15 +366,23 @@ impl ExplorerApp {
         );
         state.drives = drives;
         state.quick_access = quick_access;
-        state.current_tab_mut().sort = prefs.sort;
+        state.last_explorer_sort = prefs.sort;
+        state.term_sidebar_width = prefs.term_sidebar_width;
+        if let Some(tab) = state.current_explorer_tab_mut() {
+            tab.sort = prefs.sort;
+        }
 
         let mut worker = WorkerPool::new(shell.clone());
-        let tab_id = state.current_tab().id;
+        let tab_id = state.current_tab().id();
         worker.request_enumerate(tab_id, initial_path.clone());
+        let available_shells = discover_shells();
 
         Self {
             state,
             worker,
+            pty: PtyManager::new(),
+            available_shells,
+            terminal_selections: HashMap::new(),
             shell,
             prefs_path,
             tree_selected: Some(initial_path),
@@ -383,13 +398,17 @@ impl ExplorerApp {
     pub fn navigate_to(&mut self, path: PathBuf) {
         self.table_selected_rows.clear();
         self.tree_selected = Some(path.clone());
+        let Some(tab_id) = self.state.current_explorer_tab().map(|t| t.id) else {
+            return;
+        };
         reduce(&mut self.state, Action::Navigate(path.clone()));
-        let tab_id = self.state.current_tab().id;
         self.worker.request_enumerate(tab_id, path);
     }
 
     pub fn refresh_current(&mut self) {
-        let tab = self.state.current_tab();
+        let Some(tab) = self.state.current_explorer_tab() else {
+            return;
+        };
         let tab_id = tab.id;
         let path = tab.current_path.clone();
         reduce(&mut self.state, Action::SetLoading(true));
@@ -397,13 +416,26 @@ impl ExplorerApp {
     }
 
     pub fn save_current_prefs(&self) {
+        let sort = self
+            .state
+            .current_explorer_tab()
+            .map(|t| t.sort)
+            .unwrap_or(self.state.last_explorer_sort);
         let prefs = UserPreferences {
             theme: self.state.theme,
             show_hidden: self.state.show_hidden,
-            sort: self.state.current_tab().sort,
+            sort,
             sidebar_width: self.state.sidebar_width,
             window_width: 1120.0,
             window_height: 720.0,
+            default_shell: None,
+            scrollback_lines: 10_000,
+            term_sidebar_open: self
+                .state
+                .current_terminal_tab()
+                .map(|t| t.sidebar_open)
+                .unwrap_or(true),
+            term_sidebar_width: self.state.term_sidebar_width,
         };
         let _ = save_preferences(&self.prefs_path, &prefs);
     }
@@ -418,7 +450,12 @@ impl ExplorerApp {
         let dest_dir = destination
             .parent()
             .map(PathBuf::from)
-            .unwrap_or_else(|| self.state.current_tab().current_path.clone());
+            .unwrap_or_else(|| {
+                self.state
+                    .current_explorer_tab()
+                    .map(|t| t.current_path.clone())
+                    .unwrap_or_else(|| PathBuf::from(r"C:\"))
+            });
         let req = if is_move {
             FileOpRequest::Move {
                 sources: vec![source],
@@ -460,13 +497,23 @@ impl ExplorerApp {
                     self.tree_children.insert(path, children);
                 }
                 WorkerEvent::SearchBatch { tab_id, entries } => {
-                    if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    if let Some(tab) = self
+                        .state
+                        .tabs
+                        .iter_mut()
+                        .find_map(|t| t.as_explorer_mut().filter(|e| e.id == tab_id))
+                    {
                         let list = tab.search_results.get_or_insert_with(Vec::new);
                         list.extend(entries);
                     }
                 }
                 WorkerEvent::SearchFinished { tab_id } => {
-                    if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    if let Some(tab) = self
+                        .state
+                        .tabs
+                        .iter_mut()
+                        .find_map(|t| t.as_explorer_mut().filter(|e| e.id == tab_id))
+                    {
                         tab.search_active = false;
                     }
                 }
@@ -477,7 +524,11 @@ impl ExplorerApp {
                         ..
                     } => {
                         reduce(&mut self.state, Action::SetStatusNotice(Some(message)));
-                        if self.state.current_tab().current_path == refresh_dir {
+                        if self
+                            .state
+                            .current_explorer_tab()
+                            .is_some_and(|t| t.current_path == refresh_dir)
+                        {
                             self.refresh_current();
                         }
                     }
@@ -499,22 +550,194 @@ impl ExplorerApp {
             }
         }
     }
+
+    pub fn open_terminal_tab(&mut self, profile: Option<ShellProfile>, cwd: Option<PathBuf>) {
+        let profile = profile.unwrap_or_else(|| default_shell(&self.available_shells));
+        let target_cwd = cwd.unwrap_or_else(|| match self.state.current_tab() {
+            TabKind::Explorer(t) => t.current_path.clone(),
+            TabKind::Terminal(t) => t
+                .focused_meta()
+                .map(|m| m.cwd.clone())
+                .unwrap_or_else(|| PathBuf::from(r"C:\")),
+        });
+
+        reduce(
+            &mut self.state,
+            Action::NewTerminalTab {
+                shell_name: profile.display_name.clone(),
+                shell_kind: profile.kind,
+                cwd: target_cwd.clone(),
+                sidebar_open: true,
+            },
+        );
+        if let Some(term) = self.state.current_terminal_tab() {
+            let tab_id = term.id;
+            let pane_id = term.focused_pane;
+            if let Err(err) = self.pty.spawn_pane(
+                tab_id,
+                pane_id,
+                profile.build_command(),
+                &target_cwd,
+                24,
+                80,
+                10_000,
+            ) {
+                reduce(
+                    &mut self.state,
+                    Action::SetStatusNotice(Some(format!("Failed to launch shell: {err}"))),
+                );
+            }
+        }
+    }
+
+    pub fn split_active_terminal(&mut self, axis: SplitAxis) {
+        let Some(term) = self.state.current_terminal_tab() else {
+            return;
+        };
+        let tab_id = term.id;
+        let (shell_name, cwd) = term
+            .focused_meta()
+            .map(|m| (m.shell_name.clone(), m.cwd.clone()))
+            .unwrap_or_else(|| ("PowerShell".to_string(), PathBuf::from(r"C:\")));
+        let profile = self
+            .available_shells
+            .iter()
+            .find(|p| p.display_name == shell_name)
+            .cloned()
+            .unwrap_or_else(|| default_shell(&self.available_shells));
+
+        reduce(&mut self.state, Action::SplitPane { axis });
+        if let Some(term) = self.state.current_terminal_tab() {
+            let new_pane_id = term.focused_pane;
+            let _ = self.pty.spawn_pane(
+                tab_id,
+                new_pane_id,
+                profile.build_command(),
+                &cwd,
+                24,
+                80,
+                10_000,
+            );
+        }
+    }
+
+    pub fn restart_terminal_pane(&mut self, pane_id: PaneId) {
+        let Some(term) = self.state.current_terminal_tab() else {
+            return;
+        };
+        let tab_id = term.id;
+        let Some(meta) = term.panes.get(&pane_id).cloned() else {
+            return;
+        };
+        let profile = self
+            .available_shells
+            .iter()
+            .find(|p| p.display_name == meta.shell_name)
+            .cloned()
+            .unwrap_or_else(|| default_shell(&self.available_shells));
+
+        self.pty.close_pane(pane_id);
+        reduce(&mut self.state, Action::TerminalRestarted { tab_id, pane_id });
+        let _ = self.pty.spawn_pane(
+            tab_id,
+            pane_id,
+            profile.build_command(),
+            &meta.cwd,
+            24,
+            80,
+            10_000,
+        );
+    }
+
+    pub fn close_terminal_pane(&mut self, pane_id: PaneId) {
+        self.pty.close_pane(pane_id);
+        self.terminal_selections.remove(&pane_id);
+        reduce(&mut self.state, Action::ClosePane(pane_id));
+    }
+
+    pub fn close_tab_with_cleanup(&mut self, index: usize) {
+        if self.state.tabs.len() <= 1 || index >= self.state.tabs.len() {
+            return;
+        }
+        if let TabKind::Terminal(term) = &self.state.tabs[index] {
+            let pane_ids = term.root.all_panes();
+            for pid in &pane_ids {
+                self.terminal_selections.remove(pid);
+            }
+            self.pty.close_panes(&pane_ids);
+        }
+        reduce(&mut self.state, Action::CloseTab(index));
+        self.table_selected_rows.clear();
+    }
+
+    fn process_pty_events(&mut self) {
+        for event in self.pty.drain_events() {
+            match event {
+                PtyEvent::TitleChanged {
+                    tab_id,
+                    pane_id,
+                    title,
+                } => {
+                    reduce(
+                        &mut self.state,
+                        Action::TerminalTitleChanged {
+                            tab_id,
+                            pane_id,
+                            title,
+                        },
+                    );
+                }
+                PtyEvent::CwdChanged {
+                    tab_id,
+                    pane_id,
+                    cwd,
+                } => {
+                    reduce(
+                        &mut self.state,
+                        Action::TerminalCwdChanged {
+                            tab_id,
+                            pane_id,
+                            cwd,
+                        },
+                    );
+                }
+                PtyEvent::Exited {
+                    tab_id,
+                    pane_id,
+                    code,
+                } => {
+                    reduce(
+                        &mut self.state,
+                        Action::TerminalExited {
+                            tab_id,
+                            pane_id,
+                            code,
+                        },
+                    );
+                }
+            }
+        }
+    }
 }
 
 impl App for ExplorerApp {
     fn update(&mut self, app: &mut AppControl<'_>) {
         self.worker.set_waker(app.waker());
+        self.pty.set_waker(app.waker());
         self.process_worker_events();
+        self.process_pty_events();
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.process_worker_events();
+        self.process_pty_events();
         crate::ui::render_ui(self, ui);
     }
 
     fn paint(&mut self, _tag: u32, _frame: &mut Frame<'_>, _rect: Rect) {}
 
     fn close_requested(&mut self, _window: cpui::Window) -> bool {
+        self.pty.shutdown_all();
         self.save_current_prefs();
         true
     }
